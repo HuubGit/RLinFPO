@@ -296,6 +296,11 @@ class EmbodiedFSDPActor(FSDPModelManager, Worker):
             self.env_batches[spec.name] = batch
             self._group_success_metrics.update(spec.scoped(metrics))
 
+    @classmethod
+    def _reshape_rollout_for_advantages(cls, batch: dict, spec: EnvSpec) -> dict:
+        """Align rollout epochs before computing masks, group scores and advantages."""
+        return process_nested_dict_for_adv(batch, spec.cfg.rollout_epoch)
+
     def _process_received_rollout_batch(
         self, rollout_batch: dict[str, torch.Tensor], spec: EnvSpec
     ) -> tuple[dict[str, torch.Tensor], dict[str, float]]:
@@ -312,9 +317,7 @@ class EmbodiedFSDPActor(FSDPModelManager, Worker):
             The processed batch and its group success metrics.
         """
         algorithm_cfg = self._env_algorithm_cfgs[spec.name]
-        rollout_batch = process_nested_dict_for_adv(
-            rollout_batch, spec.cfg.rollout_epoch
-        )
+        rollout_batch = self._reshape_rollout_for_advantages(rollout_batch, spec)
 
         if spec.has_loss_mask:
             loss_mask, loss_mask_sum = compute_trajectory_loss_mask(
@@ -524,13 +527,13 @@ class EmbodiedFSDPActor(FSDPModelManager, Worker):
                 reference_length=reference_lengths[spec.name],
                 loss_weight=algorithm_cfg.get("loss_weight", 1.0),
             )
-            rows = batch["prev_logprobs"].shape[0] * batch["prev_logprobs"].shape[1]
+            rows = batch["advantages"].shape[0] * batch["advantages"].shape[1]
             flat = process_nested_dict_for_train(batch)
             pool_key = (batch_format(flat), self._model_env_name(spec.name))
             pool = pools.setdefault(pool_key, [])
             self._env_rows[spec.name] = (
                 list(pools).index(pool_key),
-                sum(entry["prev_logprobs"].shape[0] for entry in pool),
+                sum(entry["advantages"].shape[0] for entry in pool),
                 rows,
             )
             pool.append(flat)
@@ -554,7 +557,7 @@ class EmbodiedFSDPActor(FSDPModelManager, Worker):
         g.manual_seed(self.cfg.actor.seed + self._rank)
         self._training_round += 1
         batch_size_per_rank = self.cfg.actor.global_batch_size // self._world_size
-        pool_rows = [pool["prev_logprobs"].shape[0] for pool in self.rollout_batches]
+        pool_rows = [pool["advantages"].shape[0] for pool in self.rollout_batches]
         assert sum(pool_rows) % batch_size_per_rank == 0, (
             f"Expected the {sum(pool_rows)} samples on each actor to fill whole "
             f"global batches of {batch_size_per_rank}."
@@ -944,6 +947,16 @@ class EmbodiedFSDPActor(FSDPModelManager, Worker):
             )
         return loss
 
+    def _prepare_training_batch(self, metrics: dict[str, list[float]]) -> None:
+        """Prepare fixed rollout targets once before any optimizer step."""
+        if self.cfg.algorithm.get("recompute_logprobs", False):
+            for pool, env_name in zip(
+                self.rollout_batches, self._pool_env_names, strict=True
+            ):
+                append_to_dict(
+                    metrics, self.recompute_prev_logprobs(pool, env_name=env_name)
+                )
+
     @Worker.timer("run_training")
     def run_training(self) -> None:
         """
@@ -958,19 +971,13 @@ class EmbodiedFSDPActor(FSDPModelManager, Worker):
         self._order_training_batch()
 
         metrics = {}
-        if self.cfg.algorithm.get("recompute_logprobs", False):
-            for pool, env_name in zip(
-                self.rollout_batches, self._pool_env_names, strict=True
-            ):
-                append_to_dict(
-                    metrics, self.recompute_prev_logprobs(pool, env_name=env_name)
-                )
+        self._prepare_training_batch(metrics)
         update_epoch = self.cfg.algorithm.get("update_epoch", 1)
         for _ in range(update_epoch):
             # See PPO paper for details. https://arxiv.org/abs/1707.06347
             for micro_batch_entries in self._global_batch_entries():
                 global_batch_rows = sum(
-                    batch["prev_logprobs"].shape[0] for _, batch in micro_batch_entries
+                    batch["advantages"].shape[0] for _, batch in micro_batch_entries
                 )
                 self.optimizer.zero_grad()
                 for idx, (env_name, batch) in enumerate(micro_batch_entries):
@@ -1028,11 +1035,21 @@ class EmbodiedFSDPActor(FSDPModelManager, Worker):
                 ``gradient_accumulation`` micro-batches of this size.
             env_name: Optional ``actor.model.envs`` key for this micro-batch.
         """
-        micro_batch_rows = micro_batch["prev_logprobs"].shape[0]
+        micro_batch_rows = micro_batch["advantages"].shape[0]
         if global_batch_rows is None:
             global_batch_rows = micro_batch_rows * self.gradient_accumulation
         micro_batch = put_tensor_device(micro_batch, self.device)
         backward_ctx = self.before_micro_batch(self.model, is_last_micro_batch=is_last)
+        loss, metrics_data = self._forward_loss(micro_batch, env_name)
+        loss /= global_batch_rows / micro_batch_rows
+        with backward_ctx:
+            self.grad_scaler.scale(loss).backward()
+        metrics_data["actor/total_loss"] = loss.detach().item()
+        append_to_dict(metrics, metrics_data)
+
+    def _forward_loss(
+        self, micro_batch: dict, env_name: str | None
+    ) -> tuple[torch.Tensor, dict]:
         advantages = micro_batch["advantages"]
         prev_logprobs = micro_batch["prev_logprobs"]
         returns = micro_batch.get("returns", None)
@@ -1158,14 +1175,7 @@ class EmbodiedFSDPActor(FSDPModelManager, Worker):
         if self.enable_sft_co_train:
             loss = self._train_sft_epoch(metrics_data, loss)
 
-        # The loss is this micro-batch's mean; dividing by its share of the global
-        # batch makes the accumulated gradient the global batch's mean.
-        loss /= global_batch_rows / micro_batch_rows
-        with backward_ctx:
-            self.grad_scaler.scale(loss).backward()
-
-        metrics_data["actor/total_loss"] = loss.detach().item()
-        append_to_dict(metrics, metrics_data)
+        return loss, metrics_data
 
     def set_global_step(self, global_step: int) -> None:
         """

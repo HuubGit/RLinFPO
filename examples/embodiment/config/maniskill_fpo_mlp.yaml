@@ -1,0 +1,50 @@
+defaults:
+  - base/embodied_rl
+  - env/maniskill_pick_cube@env.train
+  - env/maniskill_pick_cube@env.eval
+  - model/fpo_policy@actor.model
+  - algorithm/fpo@algorithm
+  - _self_
+
+cluster:
+  component_placement:
+    actor,env,rollout: 0
+
+runner:
+  weight_sync_interval: 1
+  val_check_interval: 20
+  logger:
+    experiment_name: maniskill_fpo_mlp
+
+algorithm:
+  bootstrap_type: standard
+
+env:
+  train:
+    rollout_epoch: 1
+    total_num_envs: 128
+    auto_reset: true
+  eval:
+    rollout_epoch: 1
+    total_num_envs: 32
+    auto_reset: true
+    ignore_terminations: true
+    use_fixed_reset_state_ids: true
+
+rollout:
+  enable_offload: false
+  collect_prev_infos: true
+  enable_torch_compile: false
+  enable_cuda_graph: false
+
+actor:
+  enable_offload: false
+  micro_batch_size: 128
+  global_batch_size: 1280
+  optim:
+    value_lr: 1.0e-4
+    adam_beta2: 0.999
+    weight_decay: 1.0e-4
+  fsdp_config:
+    sharding_strategy: no_shard
+    use_orig_params: true

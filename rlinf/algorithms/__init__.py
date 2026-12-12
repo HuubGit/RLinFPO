@@ -14,3 +14,4 @@
 from rlinf.agents.tool_call import parsers as toolcall_parsers  # noqa: F401
 
 from . import advantages, loss_scales, losses  # noqa: F401
+from .fpo import losses as fpo_losses  # noqa: F401

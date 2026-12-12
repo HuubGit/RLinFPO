@@ -120,6 +120,10 @@ def main(cfg) -> None:
         )
 
         actor_worker_cls = EmbodiedReFLFSDPPolicy
+    elif cfg.algorithm.loss_type in {"fpo_actor", "fpo_actor_critic"}:
+        from rlinf.workers.actor.fsdp_fpo_policy_worker import EmbodiedFPOActor
+
+        actor_worker_cls = EmbodiedFPOActor
     elif cfg.algorithm.loss_type == "embodied_art":
         if use_training_pipeline:
             raise ValueError(

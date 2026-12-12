@@ -1,0 +1,28 @@
+adv_type: gae
+loss_type: fpo_actor_critic
+update_epoch: 8
+normalize_advantages: true
+group_size: 1
+reward_type: action_level
+gamma: 0.99
+gae_lambda: 0.95
+value_loss_coef: 1.0
+entropy_bonus: 0.0
+kl_beta: 0.0
+recompute_logprobs: false
+fpo:
+  n_samples_per_action: 16
+  mc_group_size: 1
+  time_margin: 0.005
+  cfm_action_reduction: sqrt
+  cfm_horizon_reduction: sum
+  huber_delta: null
+  cfm_loss_clamp: 20.0
+  clamp_old_only: false
+  cfm_loss_clamp_mode: hard
+  log_ratio_clamp_min: null
+  log_ratio_clamp_max: 10.0
+  log_ratio_clamp_mode: straight_through
+  trust_region_mode: aspo
+  clip_param: 0.05
+  ratio_scale: 1.0

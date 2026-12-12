@@ -108,6 +108,7 @@ SupportedModel.OPENPI = SupportedModel.register("openpi", force=True)
 SupportedModel.PSI0 = SupportedModel.register("psi0", force=True)
 SupportedModel.PI0_FAST = SupportedModel.register("pi0_fast", force=True)
 SupportedModel.STARVLA = SupportedModel.register("starvla", force=True)
+SupportedModel.FPO_POLICY = SupportedModel.register("fpo_policy", force=True)
 SupportedModel.MLP_POLICY = SupportedModel.register("mlp_policy", force=True)
 SupportedModel.RLT_MLP_POLICY = SupportedModel.register("rlt_mlp_policy", force=True)
 SupportedModel.RLT_TD3_MLP_POLICY = SupportedModel.register(
@@ -172,6 +173,7 @@ EMBODIED_MODEL = set(
         SupportedModel.PSI0,
         SupportedModel.PI0_FAST,
         SupportedModel.STARVLA,
+        SupportedModel.FPO_POLICY,
         SupportedModel.MLP_POLICY,
         SupportedModel.RLT_MLP_POLICY,
         SupportedModel.RLT_TD3_MLP_POLICY,
@@ -2177,6 +2179,10 @@ def validate_embodied_cfg(cfg):
 
     if not only_eval:
         loss_type = cfg.algorithm.loss_type
+        if loss_type in {"fpo_actor_critic", "fpo_actor"}:
+            from rlinf.algorithms.fpo.validation import validate_fpo
+
+            validate_fpo(cfg)
         loss_spec = _get_policy_loss_spec(loss_type)
         if loss_spec is not None and loss_spec.requires_value_head:
             add_value_head = cfg.actor.model.get("add_value_head", False)

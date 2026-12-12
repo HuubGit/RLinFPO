@@ -57,9 +57,19 @@ class Pi0RLConfig:
     config_name: str = ""
 
     def __post_init__(self) -> None:
-        if self.rl_mode not in {"default", "art"}:
+        if self.rl_mode not in {"default", "art", "fpo"}:
             raise ValueError(
-                f"openpi.rl_mode must be 'default' or 'art', got {self.rl_mode!r}"
+                f"openpi.rl_mode must be 'default', 'fpo' or 'art', got {self.rl_mode!r}"
+            )
+        if self.rl_mode == "fpo" and (
+            self.is_nft
+            or self.noise_method != "flow_ode"
+            or self.noise_level != 0
+            or self.joint_logprob
+            or (self.add_value_head and not self.value_after_vlm)
+        ):
+            raise ValueError(
+                "OpenPI FPO requires a pure ODE and a prefix critic when enabled"
             )
         if self.rl_mode == "art" and (
             self.is_nft or self.noise_method != "flow_ode" or self.noise_level != 0
@@ -71,7 +81,7 @@ class Pi0RLConfig:
 
 
 class Pi0RL(EnvIO, Pi0):
-    """Flow RL (PPO / GRPO / NFT / ART) inheriting vendored Pi0."""
+    """Flow RL (PPO / GRPO / NFT / ART / FPO) inheriting vendored Pi0."""
 
     def __init__(
         self,
@@ -251,6 +261,23 @@ class Pi0RL(EnvIO, Pi0):
                 self.value_head, prefix_out, prefix_mask, mode=rl_cfg.value_vlm_mode
             )
 
+        if rl_cfg.rl_mode == "fpo":
+            x0 = self._flow_ode_endpoint(observation, noise, kv_cache, prefix_mask)
+            actions = self.decode_actions(
+                x0.clone(), observation.state, env_name=env_name
+            )
+            return actions, {
+                "prev_logprobs": None,
+                "prev_values": vlm_value[:, None].float()
+                if vlm_value is not None
+                else None,
+                "forward_inputs": {
+                    "tokenized_prompt": observation.tokenized_prompt.contiguous(),
+                    "tokenized_prompt_mask": observation.tokenized_prompt_mask.contiguous(),
+                    "action": actions.reshape(B, -1).contiguous(),
+                    "model_action": x0.contiguous(),
+                },
+            }
         collect_nft = rl_cfg.is_nft
         collect_art = rl_cfg.rl_mode == "art"
         if art_anchor_noise is not None and not collect_art:
@@ -555,6 +582,8 @@ class Pi0RL(EnvIO, Pi0):
     def forward(self, forward_type: ForwardType = ForwardType.DEFAULT, **kwargs):
         if forward_type == ForwardType.DEFAULT:
             return self.default_forward(**kwargs)
+        if forward_type == ForwardType.VELOCITY:
+            return self.velocity_forward(**kwargs)
         if forward_type == ForwardType.NFT:
             return self.nft_forward(**kwargs)
         if forward_type == ForwardType.ART:
@@ -675,6 +704,32 @@ class Pi0RL(EnvIO, Pi0):
             "values": values.float(),
             "entropy": entropy.float(),
         }
+
+    def velocity_forward(
+        self,
+        forward_inputs: dict[str, torch.Tensor],
+        x_t: torch.Tensor,
+        timesteps: torch.Tensor,
+        compute_values: bool = False,
+        env_name: str | None = None,
+    ) -> dict[str, torch.Tensor]:
+        """Evaluate [B,K,H,D] probes with a single visual prefix per decision."""
+        observation = self._observation_from_forward_inputs(
+            forward_inputs, env_name=env_name
+        )
+        prefix, mask, cache = self._build_prefix_cache_for_actor(observation)
+        velocities = []
+        for x, t in zip(x_t.unbind(1), timesteps.unbind(1), strict=True):
+            suffix = self.run_suffix(
+                observation, x.contiguous(), t.reshape(-1), cache, mask
+            )
+            velocities.append(self.velocity_from_suffix(suffix).float())
+        output = {"v_theta": torch.stack(velocities, dim=1)}
+        if compute_values:
+            output["values"] = rl_sampler.value_from_prefix(
+                self.value_head, prefix, mask, mode=self.rl_cfg.value_vlm_mode
+            )[:, None]
+        return output
 
     def nft_forward(
         self,

@@ -208,6 +208,11 @@ def _register_builtin_models():
 
         return get_model(cfg, torch_dtype)
 
+    def _build_fpo_policy(cfg: DictConfig, torch_dtype):
+        from rlinf.models.embodiment.fpo_policy import FlowMLPPolicy
+
+        return FlowMLPPolicy(cfg)
+
     def _build_mlp_policy(cfg: DictConfig, torch_dtype):
         from rlinf.models.embodiment.mlp_policy import get_model
 
@@ -374,6 +379,12 @@ def _register_builtin_models():
     register_model(
         SupportedModel.DEXBOTIC_DM0.value,
         _build_dexbotic_dm0,
+        category="embodied",
+        force=True,
+    )
+    register_model(
+        SupportedModel.FPO_POLICY.value,
+        _build_fpo_policy,
         category="embodied",
         force=True,
     )

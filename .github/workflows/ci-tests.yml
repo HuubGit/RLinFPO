@@ -100,6 +100,8 @@ jobs:
               - 'rlinf/workers/actor/fsdp_art_policy_worker.py'
               - 'rlinf/workers/actor/fsdp_nft_policy_worker.py'
               - 'rlinf/workers/actor/fsdp_prefix_off_policy_worker.py'
+              - 'rlinf/workers/actor/fsdp_fpo_policy_worker.py'
+              - 'examples/embodiment/config/*_fpo_*.yaml'
               - 'rlinf/workers/actor/fsdp_refl_policy_worker.py'
               - 'rlinf/workers/actor/fsdp_rlt_ac_policy_worker.py'
               - 'rlinf/workers/actor/fsdp_rlt_td3_policy_worker.py'

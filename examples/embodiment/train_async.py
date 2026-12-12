@@ -45,6 +45,10 @@ def main(cfg) -> None:
     # Create actor worker group
     actor_placement = component_placement.get_strategy("actor")
 
+    if cfg.algorithm.loss_type in {"fpo_actor", "fpo_actor_critic"}:
+        raise ValueError(
+            "FPO requires synchronous training via train_embodied_agent.py"
+        )
     if cfg.algorithm.loss_type == "embodied_sac":
         from rlinf.runners.async_embodied_runner import AsyncEmbodiedRunner
         from rlinf.workers.actor.async_fsdp_sac_policy_worker import (

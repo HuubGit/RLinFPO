@@ -637,6 +637,7 @@ class MultiStepRolloutWorker(Worker):
             SupportedModel.PI0_FAST,
             SupportedModel.EVO1,
             SupportedModel.MLP_POLICY,
+            SupportedModel.FPO_POLICY,
             SupportedModel.GR00T,
             SupportedModel.GR00T_N1D6,
             SupportedModel.GR00T_N1D7,
@@ -790,17 +791,24 @@ class MultiStepRolloutWorker(Worker):
                 dtype=torch.bool,
                 device=actions.device,
             )
+        versions = None
+        if self.collect_prev_infos:
+            logprobs = result["prev_logprobs"]
+            if logprobs is None:
+                versions = torch.full(
+                    (actions.shape[0], 1), self.version, dtype=torch.long
+                )
+            else:
+                versions = torch.full_like(
+                    logprobs, float(self.version), dtype=torch.float32
+                )
         return PolicyOutput(
             prev_logprobs=result["prev_logprobs"] if self.collect_prev_infos else None,
             prev_values=result["prev_values"] if self.collect_prev_infos else None,
             intervene_flags=intervene_flags,
             forward_inputs=result["forward_inputs"],
             trajectory_infos=result.get("trajectory_infos", {}),
-            versions=torch.full_like(
-                result["prev_logprobs"], float(self.version), dtype=torch.float32
-            )
-            if self.collect_prev_infos
-            else None,
+            versions=versions,
         )
 
     @Worker.timer("sync_model_from_actor")

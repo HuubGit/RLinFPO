@@ -373,7 +373,7 @@ class PolicyOutput:
     prev_values: torch.Tensor | None = None
     # Model-side intervention mask, bool [B, C] before action-slot expansion.
     intervene_flags: torch.Tensor | None = None
-    # Actor weight version per log-probability slot; shape matches prev_logprobs.
+    # Actor weight version per log-probability slot or [B, 1] for flow targets.
     versions: torch.Tensor | None = None
 
     def __post_init__(self) -> None:
@@ -687,7 +687,7 @@ class TrajectoryStep:
     forward_inputs: dict[str, Any] = field(default_factory=dict)
     # Diagnostics retained for tracing, never passed to model forward.
     trajectory_infos: dict[str, Any] = field(default_factory=dict)
-    # Actor weight version for each policy statistic; shape matches prev_logprobs.
+    # Actor weight version per log-probability slot or [B, 1] for flow targets.
     versions: torch.Tensor | None = None
     # Current transition observation; leaves start with [B, ...].
     curr_obs: dict[str, Any] = field(default_factory=dict)
