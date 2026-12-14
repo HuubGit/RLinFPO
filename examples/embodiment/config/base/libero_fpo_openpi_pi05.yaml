@@ -1,0 +1,76 @@
+# @package _global_
+defaults:
+  - /base/embodied_rl
+  - /model/pi0_5@actor.model
+  - /algorithm/fpo@algorithm
+  - _self_
+
+runner:
+  max_epochs: 1000
+  weight_sync_interval: 1
+  val_check_interval: 10
+  save_interval: 100
+algorithm:
+  # RLinf discounts once per five-action decision.
+  reward_type: chunk_level
+  reward_coef: 1.0
+  update_epoch: 1
+  fpo:
+    n_samples_per_action: 8
+    time_margin: 0.0
+    cfm_action_reduction: mean
+    huber_delta: 0.5
+    cfm_loss_clamp: 4.0
+    clamp_old_only: true
+    cfm_loss_clamp_mode: straight_through
+    log_ratio_clamp_min: -5.0
+    log_ratio_clamp_max: 5.0
+    trust_region_mode: ppo
+    clip_param: 0.02
+
+env:
+  train:
+    rollout_epoch: 8
+    total_num_envs: 64
+    video_cfg:
+      save_video: false
+  eval:
+    rollout_epoch: 1
+    total_num_envs: 64
+    auto_reset: true
+    ignore_terminations: true
+    is_eval: true
+    video_cfg:
+      save_video: false
+
+rollout:
+  enable_offload: false
+  collect_prev_infos: true
+  enable_torch_compile: false
+  enable_cuda_graph: false
+
+actor:
+  enable_offload: false
+  micro_batch_size: 128
+  global_batch_size: 2048
+  seed: 42
+  model:
+    model_path: "${oc.env:PI05_LIBERO_PATH}"
+    num_action_chunks: 5
+    num_steps: 5
+    add_value_head: true
+    openpi:
+      value_after_vlm: true
+      train_expert_only: true
+      rl_mode: fpo
+      noise_method: flow_ode
+      noise_level: 0.0
+      torch_compile: false
+  optim:
+    # Accumulate sub-BF16 updates on FP32 host masters with StreamedAdamW.
+    streamed_adamw: true
+    lr: 5.0e-6
+    value_lr: 1.0e-4
+  fsdp_config:
+    sharding_strategy: no_shard
+    use_orig_params: true

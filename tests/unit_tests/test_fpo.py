@@ -49,13 +49,22 @@ CONF = Path(__file__).resolve().parents[2] / "examples/embodiment/config"
 
 
 @pytest.mark.parametrize(
-    "recipe", ["maniskill_fpo_mlp", "libero_spatial_fpo_openpi_pi05"]
+    "recipe",
+    [
+        "maniskill_fpo_mlp",
+        "libero_spatial_fpo_openpi_pi05",
+        "libero_object_fpo_openpi_pi05",
+        "libero_goal_fpo_openpi_pi05",
+        "libero_10_fpo_openpi_pi05",
+    ],
 )
 def test_fpo_recipe(recipe, monkeypatch):
     monkeypatch.setenv("PI05_LIBERO_PATH", "/test/pi05")
     with initialize_config_dir(version_base="1.1", config_dir=str(CONF)):
         cfg = compose(config_name=recipe)
     validate_fpo(cfg)
+    if recipe.startswith("libero_"):
+        assert cfg.runner.max_epochs == 1000 and cfg.runner.max_steps == -1
     assert get_policy_loss_spec(cfg.algorithm.loss_type).requires_value_head
     cfg.runner.weight_sync_interval = 2
     with pytest.raises(ValueError, match="weight_sync_interval"):
@@ -78,7 +87,7 @@ def test_pi05_four_gpu_config(smoke, monkeypatch):
         [
             "env.train.total_num_envs=8",
             "env.train.max_steps_per_rollout_epoch=20",
-            "actor.global_batch_size=16",
+            "actor.global_batch_size=32",
         ]
         if smoke
         else []
@@ -90,8 +99,8 @@ def test_pi05_four_gpu_config(smoke, monkeypatch):
     assert not actor.enable_offload and not cfg.rollout.enable_offload
     assert actor.fsdp_config.sharding_strategy == "no_shard"
     assert actor.fsdp_config.use_orig_params and not actor.fsdp_config.cpu_offload
-    assert actor.micro_batch_size == 4
-    assert actor.global_batch_size == (16 if smoke else 256)
+    assert actor.micro_batch_size == 8
+    assert actor.global_batch_size == (32 if smoke else 256)
     assert actor.global_batch_size % (4 * actor.micro_batch_size) == 0
     env = cfg.env.train
     steps = env.total_num_envs * env.max_steps_per_rollout_epoch * env.rollout_epoch
@@ -374,3 +383,106 @@ def test_replay_and_accumulation():
     opt.zero_grad()
     assert not torch.equal(backward(rows), frozen)
     assert torch.equal(mc["old"], frozen)
+
+
+@pytest.mark.parametrize("eval_only", [False, True])
+def test_libero_fpo_plan(tmp_path, monkeypatch, eval_only):
+    from examples.embodiment.run_fpo_suites import PLAN, plan_runs
+    from rlinf.config import validate_eval_env_cfg, validate_only_eval_rollout_model
+    from rlinf.utils.runner_utils import check_progress
+
+    monkeypatch.setenv("EMBODIED_PATH", str(CONF.parent))
+    monkeypatch.setenv("PI05_LIBERO_PATH", str(tmp_path))
+    stats = tmp_path / "physical-intelligence/libero/norm_stats.json"
+    stats.parent.mkdir(parents=True)
+    stats.touch()
+    plan = OmegaConf.load(PLAN)
+    if eval_only:
+        for name, item in plan.suites.items():
+            ckpt = tmp_path / name / "actor/model_state_dict/full_weights.pt"
+            ckpt.parent.mkdir(parents=True)
+            ckpt.touch()
+            item.checkpoint = str(tmp_path / name)
+    jobs = plan_runs(
+        plan, tmp_path, [] if eval_only else ["runner.max_epochs=3"], eval_only
+    )
+    assert [j[0] for j in jobs] == ["spatial", "object", "goal", "long"]
+    targets = [
+        ("libero_spatial", 240),
+        ("libero_object", 240),
+        ("libero_goal", 320),
+        ("libero_10", 480),
+    ]
+    for (name, cmd, step), (suite, horizon) in zip(jobs, targets, strict=True):
+        folder = CONF.parents[2] / "evaluations/libero" if eval_only else CONF
+        with initialize_config_dir(version_base="1.1", config_dir=str(folder)):
+            cfg = compose(config_name=cmd[3], overrides=cmd[4:])
+        assert cfg.runner.logger.log_path == str(tmp_path / name)
+        assert cfg.env.eval.task_suite_name == suite
+        assert (
+            cfg.env.eval.max_episode_steps
+            == cfg.env.eval.max_steps_per_rollout_epoch
+            == horizon
+        )
+        assert cfg.env.eval.total_num_envs * cfg.env.eval.rollout_epoch >= 500
+        assert validate_eval_env_cfg(cfg, 4, 1, 5) == 16
+        if eval_only:
+            assert step == 0 and cfg.runner.only_eval
+            validate_only_eval_rollout_model(cfg.rollout.model)
+            assert cfg.rollout.model.openpi_data.norm_stats_path == str(stats)
+            assert cfg.rollout.model.model_path == str(
+                tmp_path / name / "actor/model_state_dict/full_weights.pt"
+            )
+            assert (
+                cfg.rollout.model.num_steps == cfg.rollout.model.num_action_chunks == 5
+            )
+        else:
+            assert step == 2 and cfg.runner.max_epochs == 3
+            assert check_progress(
+                3, 3, cfg.runner.val_check_interval, cfg.runner.save_interval, 1.0
+            )[0]
+            assert cfg.actor.model.model_path == str(tmp_path)
+            assert (
+                cfg.env.train.task_suite_name == suite
+                and cfg.env.train.reward_coef == 1.0
+            )
+            assert (
+                cfg.env.train.max_episode_steps
+                == cfg.env.train.max_steps_per_rollout_epoch
+                == horizon
+            )
+            assert (cfg.env.train.total_num_envs * horizon) % (
+                cfg.actor.global_batch_size * cfg.actor.model.num_action_chunks
+            ) == 0
+
+
+def test_libero_fpo_summary(tmp_path):
+    from examples.embodiment.run_fpo_suites import read_result, write_results
+    from rlinf.utils.metric_logger import _TensorboardLogger
+
+    writer = _TensorboardLogger(str(tmp_path / "tensorboard"))
+    writer.log({"eval/success_once": 0.98, "eval/num_trajectories": 500}, 0)
+    writer.log({"eval/success_once": 0.9, "eval/num_trajectories": 64}, 1)
+    writer.log(
+        {
+            "eval/success_once": 0.8,
+            "eval/num_trajectories": 500,
+            "env/success_once": 0.95,
+        },
+        2,
+    )
+    writer.finish()
+    with pytest.raises(ValueError, match="trials"):
+        read_result(tmp_path, 1)
+    with pytest.raises(ValueError, match="step 3"):
+        read_result(tmp_path, 3)
+    scores = {"spatial": read_result(tmp_path, 2)}
+    assert scores["spatial"] == pytest.approx(0.8)
+    write_results(tmp_path, scores)
+    assert "80.0% | — | — | — | —" in (tmp_path / "results.md").read_text()
+    scores.update(object=0.9, goal=0.7, long=0.6)
+    write_results(tmp_path, scores)
+    assert (
+        "80.0% | 90.0% | 70.0% | 60.0% | 75.00%"
+        in (tmp_path / "results.md").read_text()
+    )

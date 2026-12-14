@@ -1,0 +1,32 @@
+defaults:
+  - env/libero_10@env.train
+  - env/libero_10@env.eval
+  - base/libero_fpo_openpi_pi05
+  - _self_
+
+runner:
+  logger:
+    experiment_name: libero_10_fpo_openpi_pi05
+
+
+algorithm:
+  update_epoch: 4
+
+# Match the Pi0.5 Long training budget. The generic 512 is not divisible by 5.
+env:
+  train:
+    max_episode_steps: 480
+    max_steps_per_rollout_epoch: 480
+    reward_coef: 1.0
+  eval:
+    max_episode_steps: 480
+    max_steps_per_rollout_epoch: 480
+    reward_coef: 1.0
+
+actor:
+  model:
+    num_action_chunks: 10
+  optim:
+    lr_scheduler: cosine
+    total_training_steps: 1000
+    min_lr_rate: 0.1

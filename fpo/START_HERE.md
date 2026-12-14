@@ -45,19 +45,49 @@ export PI05_LIBERO_PATH=/shared/checkpoints/RLinf-Pi05-LIBERO-SFT
 hf download RLinf/RLinf-Pi05-LIBERO-SFT --local-dir "$PI05_LIBERO_PATH"
 bash fpo/train.sh pi05 runner.max_steps=2 runner.val_check_interval=-1 \
   runner.save_interval=-1 env.train.total_num_envs=8 \
-  env.train.max_steps_per_rollout_epoch=20 actor.global_batch_size=16
+  env.train.max_steps_per_rollout_epoch=20 actor.global_batch_size=32
 bash fpo/train.sh pi05
 ~~~
 
 将示例路径换成实际共享目录。已有完整权重时跳过 hf download。保留权重、归一化统计与资产的目录结构。安装脚本调用上游 requirements/install.sh 的 openpi 和 libero 配方，使用独立的 Python 3.11.14 环境，跳过 root 和 flash-attn 安装。此配方会下载模拟器资产与分词器，不会下载模型权重。需要指定 CUDA 兼容栈时可用 bash fpo/setup.sh pi05 --torch 2.9.0。首次成功验证后可在集群保存 uv pip freeze --python .venv-pi05/bin/python 的结果以及训练镜像版本，保留上游安装步骤中的补丁与资产处理。
 
-默认单节点使用所有可见 GPU。π₀.₅ 的 Actor 与 Rollout 模型常驻 GPU。FSDP1 使用 NO_SHARD，每卡保留完整参数，梯度在卡间同步。每卡微批为 4，四卡正式训练的全局批量为 256，每次更新累积 16 个微批。上述短测的全局批量为 16，适用于 1、2、4 卡，使用 8 卡时改为 32。K 仍为 8。显存紧张时可以通过命令行覆盖 actor.micro_batch_size=2。
+默认单节点使用所有可见 GPU。π₀.₅ 的 Actor 与 Rollout 模型常驻 GPU。FSDP1 使用 NO_SHARD，每卡保留完整参数，梯度在卡间同步。每卡微批为 8，四卡正式训练的全局批量为 256，每次更新累积 8 个微批。上述短测的全局批量为 32，适用于 1、2、4 卡。使用 8 卡短测时加上 actor.micro_batch_size=4。K 仍为 8。显存紧张时可以通过命令行覆盖 actor.micro_batch_size=2。
 
 在启动 Ray 前执行 bash fpo/check_cpu.sh 6，采样当前容器的 CPU 配额、限流和占用最高的进程。进程占用按等效逻辑核数显示。检查只读取系统计数，不调整其他进程。若持续限流，先核对占用较高的进程，再决定是否启动训练。
 
 并行环境数要能被环境进程数整除。全局 batch 要能被每卡微批大小与 Actor 卡数的乘积整除。每轮决策数为并行环境数乘每轮环境步数，再除以执行步数，应该是全局 batch 的整数倍。多节点按 RLinf 的 Ray 启动方式设置每台节点的 RLINF_NODE_RANK，启动同一个 Ray 集群后，仅在头节点执行 NODES=节点数 bash fpo/train.sh pi05。
 
 默认配置在 examples/embodiment/config/libero_spatial_fpo_openpi_pi05.yaml。当前 pi05_libero 数据配置预测 10 步，模型保留完整预测动作，默认执行前 5 步，按 LIBERO 前 7 个有效动作坐标计分。每批前缀只编码一次，各次重新加噪复用该前缀。训练更新动作专家和前缀价值头。RLinf 按动作块累加奖励，每个决策应用一次 gamma 和 lambda。该折扣约定与 fpo-control 的逐环境步 GAE 有差异。机械臂配置借用了 Can 的损失参数，仍需通过 LIBERO 实验调优。
+
+## LIBERO 四套件实验
+
+在仓库根目录运行。省略套件名时仍使用 Spatial。单独训练时把 spatial 换成 object、goal 或 long。
+
+~~~bash
+bash fpo/train.sh pi05 spatial
+~~~
+
+四套件计划位于 examples/embodiment/config/benchmark/libero_all_fpo_openpi_pi05.yaml。先预览四个子进程的命令，确认套件顺序和覆盖参数。
+
+~~~bash
+bash fpo/train.sh pi05 all --dry-run
+~~~
+
+确认后运行完整实验。
+
+~~~bash
+bash fpo/train.sh pi05 all
+~~~
+
+默认依次训练 Spatial、Object、Goal 和 Long，单回合上限分别为 240、240、320 和 480 步。每组从 PI05_LIBERO_PATH 重新加载同一份 SFT 权重，各跑 1,000 轮。四组共享 examples/embodiment/config/base/libero_fpo_openpi_pi05.yaml 中的训练参数。套件专属参数放在各自的 libero_*_fpo_openpi_pi05.yaml 中。命令行覆盖项对四组都生效。例如将每组限制为 50 轮可加 runner.max_epochs=50。
+
+单套件默认每 10 轮用 64 个环境评估一次。四套件计划每 40 轮及最后一轮做完整评估，使用 64 个环境自动重置 8 轮，每个任务与初始状态组合只计一次。训练时不要关闭评估。每组结束后从最后一步的 TensorBoard 读取 eval/success_once 和 eval/num_trajectories，必须正好有 500 条有效记录。每个套件的日志、模型和结果分别位于 logs/libero_all_fpo_时间戳/ 下的子目录。results.md 保留已完成套件的成功率，四组齐全后才计算等权平均值。前三行是 RLinf 文档中的参考值。不同训练预算和评估协议会影响可比性。
+
+已有四份模型时，在上述计划的四个 checkpoint 字段中分别填写可信的 global_step_N 目录或 full_weights.pt 的绝对路径，仍需设置 PI05_LIBERO_PATH 以读取原始归一化统计。以下命令只评测，不更新参数。
+
+~~~bash
+bash fpo/train.sh pi05 all --eval-only
+~~~
 
 ## π₀.₅ 的终止掩码和更新精度
 

@@ -1,0 +1,22 @@
+# Run with bash fpo/train.sh pi05 all. Each suite starts from PI05_LIBERO_PATH.
+# For --eval-only, set each checkpoint to its own global_step_N directory or full_weights.pt.
+suites:
+  spatial:
+    config: libero_spatial_fpo_openpi_pi05
+    checkpoint: null
+  object:
+    config: libero_object_fpo_openpi_pi05
+    checkpoint: null
+  goal:
+    config: libero_goal_fpo_openpi_pi05
+    checkpoint: null
+  long:
+    config: libero_10_fpo_openpi_pi05
+    checkpoint: null
+
+# Auto-reset cycles through 500 distinct trials. Extra slots are excluded by LIBERO.
+eval_envs: 64
+eval_rounds: 8
+# Each check covers the full suite. RLinf also evaluates the final step.
+train_overrides:
+  - runner.val_check_interval=50
